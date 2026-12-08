@@ -1,7 +1,9 @@
 name = "phone-bot"
-main = "src/index.js"
+main = "worker.js"
 compatibility_date = "2026-12-08"
 
+# Replace with the KV namespace ID only if deploying via Wrangler CLI.
+# Cloudflare Dashboard deployments should use the existing KV binding named DATA.
 [[kv_namespaces]]
 binding = "DATA"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

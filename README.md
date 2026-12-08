@@ -1,63 +1,47 @@
 # Phone-Bot — Cloudflare Worker
 
-لوحة إدارة عربية لبوت Telegram تعمل على Cloudflare Workers وKV. تشمل إدارة إعدادات القناة، مسارًا قابلًا للتغيير للوحة، تسجيل دخول، موافقة صريحة قبل إرسال الدعوات، وتحويل قائمة User IDs مفصولة بفاصلة أو أسطر إلى دعوات فردية. يوجد رد AI اختياري عبر OpenAI Chat Completions.
+Telegram bot with an Arabic admin dashboard, deployed as a Cloudflare Worker. The standalone entry point is `worker.js`; KV binding must be named `DATA`.
 
-## حدود Telegram المهمة
+## Cloudflare Dashboard setup
 
-- لا يقوم هذا المشروع بإضافة أشخاص إلى قناة أو مجموعة تلقائيًا، ولا يرسل دعوات جماعية لأشخاص لم يوافقوا. المستخدم يبدأ البوت ويضغط زر الموافقة؛ بعد ذلك فقط يمكن للأدمن إرسال دعوة خاصة به.
-- Telegram Bot API لا يتيح تحويل رقم الهاتف أو `@username` إلى User ID ولا يسمح للبوت بمراسلة مستخدم لم يبدأ محادثة معه. أدخل User IDs الرقمية فقط؛ الأرقام الهاتفية والـ usernames تُعرض ضمن `ignored`.
-- يجب أن يكون البوت مشرفًا في القناة مع صلاحية إنشاء روابط الدعوة.
+1. Open the Worker, choose **Edit code**, paste the contents of `worker.js`, and deploy.
+2. In **Settings → Bindings**, add the KV namespace binding with variable name **`DATA`** and select your existing namespace. Do not create a Secret called `DATA`.
+3. In **Settings → Variables and Secrets**, add these as Secrets:
+   - `ADMIN_PASSWORD`: strong dashboard password.
+   - `SESSION_SECRET`: long random secret used to sign login sessions and encrypt the saved bot token. Keep it unchanged after connecting a bot; changing it makes the saved encrypted token unreadable.
+   - `WEBHOOK_SECRET` (recommended): random string of 1–256 characters using letters, numbers, `_` or `-`. Telegram will send it to the Worker for webhook verification.
+   - `AI_API_KEY` (optional): OpenAI API key, required only when AI is enabled.
+4. Deploy the Worker again after changing bindings or secrets.
+5. Open `https://YOUR-WORKER.workers.dev/admin`, log in, paste your Telegram Bot Token from BotFather in **ربط بوت Telegram**, and click **تحقق من التوكن واربط البوت**. The Worker verifies the token with Telegram, calls `setWebhook`, encrypts the token with AES-GCM, then stores the ciphertext and IV in KV. The plain token is never returned by the settings endpoint.
+6. Configure your channel ID and bot welcome text. Make the bot an administrator in the channel with permission to create invite links.
 
-## الإعداد والنشر
+The bot token is stored in KV encrypted using `SESSION_SECRET`. Anyone able to change Worker code or read the secret can access it; restrict Cloudflare account access accordingly. Avoid printing tokens in logs. `BOT_TOKEN` may alternatively be configured as a Worker Secret for legacy deployments, but it is not required when connecting through the dashboard.
 
-1. أنشئ KV namespace ثم ضع معرّفه بدل `REPLACE_WITH_YOUR_KV_NAMESPACE_ID` في `wrangler.toml`.
-2. اضبط الأسرار (لا تضعها في الملفات أو KV):
+## Features and Telegram behavior
+
+- Change the admin page path from the dashboard. Use a hard-to-guess path as an extra precaution, not as the only access control.
+- Optional OpenAI responses can be enabled in the dashboard after setting `AI_API_KEY`. The API endpoint is fixed to OpenAI rather than accepting arbitrary URLs.
+- Paste numeric Telegram User IDs separated by commas, semicolons, Arabic commas, or newlines, or select a `.txt`/`.csv` file; the file is read locally in the browser. At most 100 unique IDs are processed per request.
+- `/start` shows an explicit opt-in button. The admin invite operation sends a single-use link only to users who opted in. `/stop` removes the opt-in. The bot does not add people to channels automatically.
+- Telegram Bot API cannot resolve a phone number or `@username` to a user ID, and bots cannot message users who have not started them. Non-numeric entries are returned as ignored.
+
+## Wrangler CLI deployment
+
+For CLI deployment, create or identify the KV namespace and replace the placeholder `id` in `wrangler.toml` with its actual namespace ID. Then configure secrets and deploy:
 
 ```sh
-npx wrangler secret put BOT_TOKEN
 npx wrangler secret put ADMIN_PASSWORD
 npx wrangler secret put SESSION_SECRET
 npx wrangler secret put WEBHOOK_SECRET
-# اختياري للذكاء الاصطناعي
+# Optional:
 npx wrangler secret put AI_API_KEY
-```
-
-استخدم قيمة عشوائية طويلة لـ `SESSION_SECRET` و`WEBHOOK_SECRET`، وكلمة مرور قوية لـ `ADMIN_PASSWORD`.
-
-3. ثبّت Wrangler وانشر:
-
-```sh
-npm install --save-dev wrangler
 npx wrangler deploy
 ```
 
-4. اربط Telegram webhook بعنوان Worker مع secret token:
+Do not put the namespace ID in a Secret. The binding is the `DATA` KV namespace entry in `wrangler.toml`.
 
-```sh
-curl -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
-  -d "url=https://YOUR-WORKER.workers.dev/telegram/webhook" \
-  -d "secret_token=${WEBHOOK_SECRET}"
-```
+## Notes
 
-افتح `https://YOUR-WORKER.workers.dev/admin` وسجّل الدخول. غيّر مسار اللوحة إلى قيمة يصعب تخمينها من الإعدادات. بعد التغيير افتح المسار الجديد مباشرة.
-
-## إدخال القوائم
-
-من لوحة الأدمن أدخل Telegram User IDs مفصولة بفواصل أو أسطر، مثل:
-
-```text
-123456789, 987654321
-```
-
-يمكن أيضًا إدخال TXT/CSV يدويًا بنسخ محتواه في مربع الإدخال. تتم إزالة التكرار، والحد الأقصى 100 ID في الطلب الواحد. يجب أن يكون كل مستلم قد وافق مسبقًا من البوت؛ رابط الدعوة فردي لمستخدم واحد وينتهي بعد 24 ساعة. `/stop` يلغي الموافقة.
-
-## AI
-
-اضبط `AI_API_KEY` كـ Worker Secret، ثم فعّل الخيار وحدد الموديل من لوحة التحكم. يستخدم التكامل نقطة OpenAI الثابتة، ولا يقبل رابط API يقدمه زائر اللوحة، لتجنب توجيه طلبات العامل إلى وجهات عشوائية. الردود محدودة بـ 500 token.
-
-## ملاحظات تشغيل وأمان
-
-- KV مناسبة للإعدادات ومؤشر الموافقة لهذا الاستخدام الأساسي. عند التوسع استخدم D1 لسجل عمليات واستعلامات أكثر تعقيدًا.
-- حماية تسجيل الدخول تحد المحاولات لكل عنوان IP لمدة 15 دقيقة، والجلسة موقعة وتستمر 8 ساعات.
-- ضع Cloudflare Turnstile أو Access أمام لوحة الإدارة عند النشر العام، واستخدم نطاقًا مخصصًا وHTTPS.
-- لا ترفع قوائم أرقام أشخاص أو تستخدم النظام للإزعاج؛ احصل على موافقة المستخدمين والتزم بقواعد Telegram والقوانين المحلية.
+- Keep `SESSION_SECRET` stable after connecting the bot; a new secret requires reconnecting the bot to re-encrypt its token.
+- The Worker uses the fixed webhook path `/telegram/webhook`, independent of the admin path.
+- Obtain users' consent and comply with Telegram rules and applicable privacy laws. This project intentionally does not support unsolicited bulk messaging or adding arbitrary users.
